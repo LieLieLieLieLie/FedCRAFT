@@ -121,9 +121,10 @@ def plot_fig3_qualitative():
     c_acc_flag = dc["cluster_accepted"]
     c_margins = dc["cluster_margins"]
     c_names = [str(x) for x in dc["class_names"]]
+    c_anc_set = set(int(x) for x in dc["anchors"].tolist()) if "anchors" in dc else set(int(i) for i in range(len(c_margins)) if c_margins[i] >= 0.999)
 
-    order_c = np.argsort(c_margins)[::-1]
-    chosen_c = list(order_c[:4]) + list(order_c[-2:])
+    unanc_c = [i for i in np.argsort(c_margins)[::-1] if int(i) not in c_anc_set]
+    chosen_c = sorted(c_anc_set)[:2] + unanc_c[:2] + unanc_c[-2:]
     gs_c = gridspec.GridSpecFromSubplotSpec(2, 6, subplot_spec=gs_left[0], wspace=0.12, hspace=0.22)
     for col_idx, clu_id in enumerate(chosen_c):
         idxs = np.where(c_clu == clu_id)[0]
@@ -132,10 +133,25 @@ def plot_fig3_qualitative():
         good_idxs = idxs[c_y[idxs] == maj_y]
         pick = good_idxs[:2] if len(good_idxs) >= 2 else idxs[:2]
         pred_cls = int(c_assign[clu_id])
+        is_anc = int(clu_id) in c_anc_set
         is_ok = (pred_cls == maj_y)
-        is_cert = bool(c_acc_flag[clu_id])
-        border_col = "#50CC55" if (is_cert and is_ok) else ("#FFAA53" if not is_cert else "#FF6666")
-        badge = f"Acc.({c_margins[clu_id]:.2f})" if is_cert else f"Abst.({c_margins[clu_id]:.2f})"
+        is_cert = bool(c_acc_flag[clu_id]) and (not is_anc)
+        if is_anc:
+            border_col = "#3399FF"
+            title_col = "#1D4ED8"
+            badge = "Anc.(lock)"
+        elif is_cert and is_ok:
+            border_col = "#50CC55"
+            title_col = "#1E6B24"
+            badge = f"Acc.({c_margins[clu_id]:.2f})"
+        elif not is_cert:
+            border_col = "#FFAA53"
+            title_col = "#B26A00"
+            badge = f"Abst.({c_margins[clu_id]:.2f})"
+        else:
+            border_col = "#FF6666"
+            title_col = "#C62828"
+            badge = f"Acc.({c_margins[clu_id]:.2f})"
 
         for r_i in range(2):
             ax_im = fig.add_subplot(gs_c[r_i, col_idx])
@@ -147,8 +163,7 @@ def plot_fig3_qualitative():
                 sp.set_linewidth(2.1)
             if r_i == 0:
                 ax_im.set_title(f"C{clu_id}→{c_names[pred_cls]}\n{badge}", fontsize=9.2, pad=3,
-                                color="#1E6B24" if (is_cert and is_ok) else ("#B26A00" if not is_cert else "#C62828"),
-                                fontweight="bold")
+                                color=title_col, fontweight="bold")
             else:
                 ax_im.set_xlabel(f"Maj: {c_names[maj_y]}", fontsize=8.8, labelpad=2)
 
@@ -164,22 +179,45 @@ def plot_fig3_qualitative():
     m_omap = dm["omap"]
     m_acc_flag = dm["cluster_accepted"]
     m_margins = dm["cluster_margins"]
+    m_anc_set = set(int(x) for x in dm["anchors"].tolist()) if "anchors" in dm else set(int(i) for i in range(len(m_margins)) if m_margins[i] >= 0.999)
 
-    order_m = np.argsort(m_margins)[::-1]
-    chosen_m = list(order_m[:6])
+    unanc_m = [i for i in np.argsort(m_margins)[::-1] if int(i) not in m_anc_set]
+    # Include 2 anchors, top 2 unanchored (showing unanchored accept), and 2 low-margin abstained (including any mismatch)
+    mism = [i for i in unanc_m if int(m_assign[i]) != int(np.bincount(m_y[m_clu == i]).argmax())]
+    chosen_m = sorted(m_anc_set)[:2] + unanc_m[:2]
+    for cand in mism + unanc_m[::-1]:
+        if len(chosen_m) >= 6:
+            break
+        if cand not in chosen_m:
+            chosen_m.append(cand)
     gs_m = gridspec.GridSpecFromSubplotSpec(2, 6, subplot_spec=gs_left[1], wspace=0.12, hspace=0.22)
     for col_idx, clu_id in enumerate(chosen_m):
         idxs = np.where(m_clu == clu_id)[0]
-        # Use actual cluster majority label (not forced 1-to-1 bijection omap) so exemplars faithfully represent the cluster!
+        # Use actual cluster majority label so exemplars faithfully represent the cluster
         maj_y = int(np.bincount(m_y[idxs]).argmax())
         purity = float(np.mean(m_y[idxs] == maj_y))
         good_idxs = idxs[m_y[idxs] == maj_y]
         pick = good_idxs[:2] if len(good_idxs) >= 2 else idxs[:2]
         pred_cls = int(m_assign[clu_id])
+        is_anc = int(clu_id) in m_anc_set
         is_ok = (pred_cls == maj_y)
-        is_cert = bool(m_acc_flag[clu_id])
-        border_col = "#50CC55" if (is_cert and is_ok) else ("#FFAA53" if not is_cert else "#FF6666")
-        badge = f"Acc.({m_margins[clu_id]:.2f})" if is_cert else f"Abst.({m_margins[clu_id]:.2f})"
+        is_cert = bool(m_acc_flag[clu_id]) and (not is_anc)
+        if is_anc:
+            border_col = "#3399FF"
+            title_col = "#1D4ED8"
+            badge = "Anc.(lock)"
+        elif is_cert and is_ok:
+            border_col = "#50CC55"
+            title_col = "#1E6B24"
+            badge = f"Acc.({m_margins[clu_id]:.2f})"
+        elif not is_cert:
+            border_col = "#FFAA53"
+            title_col = "#B26A00"
+            badge = f"Abst.({m_margins[clu_id]:.2f})"
+        else:
+            border_col = "#FF6666"
+            title_col = "#C62828"
+            badge = f"Acc.({m_margins[clu_id]:.2f})"
 
         for r_i in range(2):
             ax_im = fig.add_subplot(gs_m[r_i, col_idx])
@@ -191,8 +229,7 @@ def plot_fig3_qualitative():
                 sp.set_linewidth(1.9)
             if r_i == 0:
                 ax_im.set_title(f"C{clu_id}→Digit {pred_cls}\n{badge}", fontsize=9.2, pad=3,
-                                color="#1E6B24" if (is_cert and is_ok) else ("#B26A00" if not is_cert else "#C62828"),
-                                fontweight="bold")
+                                color=title_col, fontweight="bold")
             else:
                 ax_im.set_xlabel(f"Maj: {maj_y} ({purity*100:.0f}%)", fontsize=8.8, labelpad=2)
 

@@ -253,20 +253,29 @@ def solve_cf_fgw_multistart(
     a = np.asarray(a, dtype=np.float64); a = a / np.sum(a)
     b = np.asarray(b, dtype=np.float64); b = b / np.sum(b)
 
+    Ds_norm = normalize_distance_matrix(Ds_raw)
     if use_bilateral_spectral:
         Gt = bilateral_spectral_edm(Dt_raw, energy_keep=0.98, min_rank=3)
         Gs = bilateral_spectral_edm(Ds_raw, energy_keep=0.98, min_rank=3)
     else:
         Gt, _, _ = compute_multiscale_geometry(Dt_raw, diffusion_weight=diffusion_weight)
         Gs, _, _ = compute_multiscale_geometry(Ds_raw, diffusion_weight=diffusion_weight)
+    delta_spec_pub = float(np.max(np.abs(Gs - Ds_norm)))
 
+    s_vt = float(np.std(np.clip(disp_t, 1e-4, 2.0)))
+    s_vs = float(np.std(np.clip(disp_s, 1e-4, 2.0)))
+    m_inv_max = 0.0
+    I_guard = 0
     if use_invariants and alpha > 0.0:
         zt = _safe_zscore(np.clip(disp_t, 1e-4, 2.0))
         zs = _safe_zscore(np.clip(disp_s, 1e-4, 2.0))
         M_inv = (zt[:, None] - zs[None, :]) ** 2
-        m_max = float(np.max(M_inv))
-        if m_max > 1e-10:
-            M_inv = M_inv / m_max
+        m_inv_max = float(np.max(M_inv))
+        if min(s_vt, s_vs) >= 1e-8 and m_inv_max >= 1e-10:
+            M_inv = M_inv / m_inv_max
+            I_guard = 1
+        else:
+            M_inv = np.zeros((Ct, K), dtype=np.float64)
     else:
         M_inv = np.zeros((Ct, K), dtype=np.float64)
         alpha = 0.0
@@ -426,6 +435,12 @@ def solve_cf_fgw_multistart(
             "K": int(K),
             "anchors": list(fixed_c.items()),
             "m_tri_max": float(m_tri_max),
+            "m_inv_max": float(m_inv_max),
+            "I_guard": int(I_guard),
+            "I_tri": int(1 if (len(fixed_c) > 0 and m_tri_max > 1e-10) else 0),
+            "delta_spec_pub": float(delta_spec_pub),
+            "disp_s": np.asarray(disp_s, dtype=np.float64),
+            "disp_t": np.asarray(disp_t, dtype=np.float64),
         }
 
     # --- CASE 2: Rectangular cardinality (C_t != K) via Semi-Relaxed Multi-Start Entropic CF-FGW ---
@@ -516,11 +531,13 @@ def compute_stability_certificate(
     beta: float = 0.05,
     cert_scale: float = 1.0,
 ) -> Dict[str, object]:
-    """Closed-form end-to-end DP-to-transport stability certificate (Theorem 3) via Quadratic-Swap Energy Gap.
+    """Median-scaled empirical operational selective gate for finite-sample deployment (Eq. (13)).
 
-    Works identically for BOTH equal-cardinality (C_t = K) AND rectangular (C_t != K) matching!
-    Compares each cluster's exact quadratic-swap energy margin Delta_E_c (or rectangular row margin)
-    against the Theorem 2/3 closed-form DP energy perturbation radius eta_E_c(eps, delta, n_k, r, beta).
+    IMPORTANT: This function implements the a priori fixed median-scaled empirical operational gate
+    (substituting empirical median pairwise distance d_med with fixed scaling constants 0.22 for square
+    and 0.12 * Jacobian factor for rectangular regimes). It does NOT inherit Theorem 3's formal (1 - beta)
+    probability guarantee. For Theorem 3's conservative release-computable theoretical benchmark and
+    exact rectangular primal-dual optimization residuals, call `compute_strict_theorem3_certificate`.
     """
     S = np.asarray(fgw_result["S"], dtype=np.float64)
     T = np.asarray(fgw_result["T"], dtype=np.float64)
@@ -600,4 +617,211 @@ def compute_stability_certificate(
         "global_accepted": bool(global_accepted),
         "accept_fraction": float(np.mean(cluster_accepted)),
         "regime": "square" if Ct == K else "rectangular",
+        "gate_mode": "median_scaled_empirical_operational_gate",
     }
+
+
+def compute_strict_theorem3_certificate(
+    fgw_result: Dict[str, object],
+    dp_release: Dict[str, object],
+    beta: float = 0.05,
+) -> Dict[str, object]:
+    """Conservative release-computable five-event stability certificate (Theorems 2 & 3).
+
+    Computes solely from released/public quantities (counts_noisy, sigma_n, sigma_S, D_deb, disp_deb,
+    and emitted CF-FGW outputs):
+      - Five-event Theorem 2 bounds B_W_tot, B_W_EDM, d_min_lb, B_D, B_v
+      - Spectral post-processing propagation Delta_spec_pub = ||G^s - D_bar_deb||_inf and B_D_spec = B_D + Delta_spec_pub
+      - Shared-normalization unary bounds B_inv and B_tri
+      - Square regime (C_t = K): full Eq. (10)(i) pairwise-swap radius 2 * eta_E_c^th and strict acceptance flags
+      - Rectangular regime (C_t != K): complete B_eff_rect, exact outer residual delta_out, exact Fenchel
+        primal-dual Sinkhorn gap Gap_PD and delta_Sink_ub, normalized residual ratio, and strict row radius
+    """
+    S = np.asarray(fgw_result["S"], dtype=np.float64)
+    T = np.asarray(fgw_result["T"], dtype=np.float64)
+    Ct, K = S.shape
+    Gt = np.asarray(fgw_result["Gt"], dtype=np.float64)
+    Gs = np.asarray(fgw_result["Gs"], dtype=np.float64)
+    M_inv = np.asarray(fgw_result["M_inv"], dtype=np.float64)
+    alpha = float(fgw_result["alpha"])
+    tau = max(float(fgw_result["tau"]), 1e-4)
+    lam_m = float(fgw_result["lam_marg"])
+    anchors = dict(fgw_result.get("anchors", []))
+    a_mass = np.sum(T, axis=1)
+    a_mass = a_mass / np.maximum(np.sum(a_mass), 1e-30)
+
+    n_tilde = np.asarray(dp_release["counts_noisy"], dtype=np.float64)
+    sigma_n = float(dp_release["sigma_n"])
+    sigma_S = float(dp_release["sigma_S"])
+    sigma_k = np.asarray(dp_release["sigma_per_class"], dtype=np.float64)
+    r = int(dp_release["release_dim"])
+    D_deb = np.asarray(dp_release["D_deb"], dtype=np.float64)
+    b = np.asarray(dp_release["priors_noisy"], dtype=np.float64)
+    b = b / np.maximum(np.sum(b), 1e-30)
+    n_min = max(5.0, 2.0 * sigma_n)
+
+    # Five-event Theorem 2 allocation (beta / 5 each)
+    t_n = float(np.log(10.0 * K / beta))
+    t_P = float(np.log(5.0 * K * max(K - 1, 1) / beta))
+    delta_cnt = sigma_n * float(np.sqrt(2.0 * t_n))
+    non_floored = bool(np.min(n_tilde) > n_min + 1e-9)
+    delta_eff_pub = np.where(n_tilde > n_min + 1e-9, delta_cnt, max(delta_cnt, n_min))
+    eps_n_max_pub = float(np.max(delta_eff_pub / np.maximum(n_tilde, 1e-12)))
+    rho_max = 1.0 + eps_n_max_pub
+    sig_max = float(np.max(sigma_k))
+    B_cnt = 4.0 * eps_n_max_pub * (rho_max + 1.0)
+
+    B_W_tot = 8.0 * rho_max * sig_max * float(np.sqrt(t_P)) + 4.0 * (sig_max ** 2) * (float(np.sqrt(r * t_P)) + t_P) + B_cnt
+    tau_weyl = 0.25 * (float(np.median(sigma_k)) ** 2) * float(np.sqrt(r))
+    B_W_EDM = float(np.sqrt(K * max(K - 1, 1))) * B_W_tot + 2.0 * tau_weyl
+
+    off = D_deb[~np.eye(K, dtype=bool)]
+    s_D = float(np.sqrt(np.mean(off ** 2))) if len(off) > 0 else 0.0
+    d_min_lb = max(0.0, float(np.min(off)) - float(np.sqrt(B_W_EDM))) if len(off) > 0 else 0.0
+    if s_D > 0.0:
+        b_uncond = float(np.sqrt(B_W_EDM)) / s_D
+        B_D = min(b_uncond, B_W_EDM / (2.0 * d_min_lb * s_D)) if d_min_lb > 0.0 else b_uncond
+    else:
+        B_D = float("inf")
+
+    # Exact spectral-processing triangle-inequality propagation (Theorem 2 -> Theorem 3)
+    delta_spec_pub = float(fgw_result.get("delta_spec_pub", np.max(np.abs(Gs - normalize_distance_matrix(D_deb)))))
+    B_D_spec = B_D + delta_spec_pub
+
+    B_v = (
+        2.0 * rho_max * sig_max * float(np.sqrt(2.0 * t_n))
+        + 2.0 * (sig_max ** 2) * (float(np.sqrt(r * t_n)) + t_n)
+        + eps_n_max_pub * (rho_max + 1.0)
+    )
+
+    disp_s = np.asarray(dp_release["disp_deb"], dtype=np.float64)
+    s_v_hat = float(np.std(np.clip(disp_s, 1e-4, 2.0)))
+    I_guard = int(fgw_result.get("I_guard", 1 if s_v_hat >= 1e-8 else 0))
+    m_inv_max = float(fgw_result.get("m_inv_max", 0.0))
+    if I_guard == 1 and s_v_hat >= 1e-8 and m_inv_max >= 1e-10:
+        dz = B_v / s_v_hat
+        B_inv = min(1.0, 2.0 * dz / float(np.sqrt(m_inv_max)) + (dz ** 2) / m_inv_max)
+    else:
+        B_inv = 0.0
+
+    diam = float(max(np.max(Gt), np.max(Gs), 1.0))
+    m_tri_max = float(fgw_result.get("m_tri_max", 0.0))
+    I_tri = int(fgw_result.get("I_tri", 1 if (len(anchors) > 0 and m_tri_max > 1e-10) else 0))
+    B_tri = min(1.0, 2.0 * len(anchors) * diam * B_D_spec / m_tri_max) if (I_tri == 1 and m_tri_max > 1e-10) else 0.0
+
+    out: Dict[str, object] = {
+        "regime": "square" if Ct == K else "rectangular",
+        "non_floored": non_floored,
+        "eps_n_max_pub": eps_n_max_pub,
+        "B_W_tot": B_W_tot,
+        "B_W_EDM": B_W_EDM,
+        "d_min_lb": d_min_lb,
+        "B_D": B_D,
+        "delta_spec_pub": delta_spec_pub,
+        "B_D_spec": B_D_spec,
+        "B_v": B_v,
+        "B_inv": B_inv,
+        "B_tri": B_tri,
+    }
+
+    if Ct == K:
+        omega = 0.35
+        alpha_inv = 0.12
+        beta_tri = 1.5 if len(anchors) > 0 else 0.0
+        swap_gaps = np.asarray(fgw_result["swap_gaps"], dtype=np.float64)
+        two_eta_th = np.zeros(K, dtype=np.float64)
+        strict_acc = np.zeros(K, dtype=bool)
+        per_mass_coef = 8.0 * (1.0 - omega) * diam * B_D_spec + 2.0 * omega * alpha_inv * B_inv + 2.0 * omega * beta_tri * B_tri
+        for c in range(K):
+            if c in anchors:
+                two_eta_th[c] = 0.0
+                strict_acc[c] = True
+                continue
+            unanc_others = [a_mass[c2] for c2 in range(K) if c2 != c and c2 not in anchors]
+            max_other = max(unanc_others) if unanc_others else 0.0
+            two_eta_th[c] = per_mass_coef * (a_mass[c] + max_other)
+            strict_acc[c] = bool(non_floored and (swap_gaps[c] > two_eta_th[c]) and (two_eta_th[c] > 0.0))
+        out["swap_gaps"] = swap_gaps
+        out["two_eta_E_th"] = two_eta_th
+        out["strict_accepted"] = strict_acc
+    else:
+        vacuous = bool(eps_n_max_pub >= 1.0)
+        beta_tri = 1.5 if len(anchors) > 0 else 0.0
+        M_tri = np.zeros((Ct, K), dtype=np.float64)
+        M_lock = np.zeros((Ct, K), dtype=np.float64)
+        for ca, ka in anchors.items():
+            if 0 <= ca < Ct and 0 <= ka < K:
+                M_tri += (Gt[:, ca : ca + 1] - Gs[ka : ka + 1, :]) ** 2
+                M_lock[ca, :] += 10.0
+                M_lock[ca, ka] = 0.0
+        if float(np.max(M_tri)) > 1e-10:
+            M_tri = M_tri / float(np.max(M_tri))
+        M_unary_rect = alpha * M_inv + (beta_tri * M_tri if len(anchors) > 0 else 0.0) + M_lock
+        pm, qm = np.sum(T, axis=1), np.sum(T, axis=0)
+        M_gw = ((Gt ** 2) @ pm)[:, None] + ((Gs ** 2) @ qm)[None, :] - 2.0 * (Gt @ T @ Gs)
+        M_eff = 2.0 * (1.0 - alpha) * M_gw + M_unary_rect
+
+        # Evaluate exact semi-relaxed Sinkhorn best response & Fenchel primal-dual gap at M_eff
+        M_shift = M_eff - np.min(M_eff)
+        log_K = -M_shift / tau
+        log_a = np.log(np.maximum(a_mass, 1e-30))
+        log_b = np.log(np.maximum(b, 1e-30))
+        u = np.zeros(Ct, dtype=np.float64)
+        v = np.zeros(K, dtype=np.float64)
+        rho_frac = lam_m / (lam_m + tau)
+        for _ in range(150):
+            u_prev = u
+            tmp_u = log_K + v[None, :]
+            m_u = np.max(tmp_u, axis=1)
+            u = log_a - (m_u + np.log(np.sum(np.exp(tmp_u - m_u[:, None]), axis=1) + 1e-30))
+            tmp_v = log_K + u[:, None]
+            m_v = np.max(tmp_v, axis=0)
+            log_col = m_v + np.log(np.sum(np.exp(tmp_v - m_v[None, :]), axis=0) + 1e-30)
+            v = rho_frac * (log_b - log_col)
+            if np.max(np.abs(u - u_prev)) < 1e-9:
+                break
+        # Exact row-feasible potential u_feas for dual lower bound D(u_feas, v)
+        tmp_u = log_K + v[None, :]
+        m_u = np.max(tmp_u, axis=1)
+        u_feas = log_a - (m_u + np.log(np.sum(np.exp(tmp_u - m_u[:, None]), axis=1) + 1e-30))
+        T_br = np.exp(log_K + u_feas[:, None] + v[None, :])
+        T_br = T_br * (a_mass[:, None] / np.maximum(np.sum(T_br, axis=1, keepdims=True), 1e-30))
+
+        delta_out = float(np.sum(np.abs(T - T_br)))
+        q_br = np.maximum(np.sum(T_br, axis=0), 1e-30)
+        ent = float(np.sum(T_br * (np.log(np.maximum(T_br, 1e-30)) - 1.0)))
+        kl = float(np.sum(q_br * np.log(q_br / np.maximum(b, 1e-30)) - q_br + b))
+        primal = float(np.sum(T_br * M_shift)) + tau * ent + lam_m * kl
+        dual = tau * float(np.sum(a_mass * (u_feas - 1.0))) - lam_m * float(np.sum(b * (np.exp(-tau * v / lam_m) - 1.0)))
+        gap_pd = max(0.0, primal - dual)
+        delta_sink_ub = float(np.sqrt(2.0 * gap_pd / tau))
+
+        if vacuous:
+            B_eff_rect = float("inf")
+            eta_rect_th = np.full(Ct, float("inf"), dtype=np.float64)
+            strict_acc = np.zeros(Ct, dtype=bool)
+            norm_res_ratio = 0.0
+        else:
+            delta_pi = float(np.log((1.0 + eps_n_max_pub) / (1.0 - eps_n_max_pub)))
+            B_eff_rect = 4.0 * (1.0 - alpha) * diam * B_D_spec + alpha * B_inv + beta_tri * B_tri + lam_m * delta_pi
+            row_sorted = np.sort(S, axis=1)[:, ::-1]
+            row_margins = np.maximum(0.0, row_sorted[:, 0] - (row_sorted[:, 1] if K > 1 else 0.0))
+            eta_rect_th = (B_eff_rect / tau + delta_out + delta_sink_ub) / np.maximum(a_mass, 1e-12)
+            strict_acc = (row_margins > 2.0 * eta_rect_th)
+            norm_res_ratio = (delta_out + delta_sink_ub) / max(B_eff_rect / tau, 1e-12)
+        for ca in anchors:
+            if 0 <= ca < Ct:
+                strict_acc[ca] = True
+                eta_rect_th[ca] = 0.0
+
+        out.update({
+            "vacuous": vacuous,
+            "B_eff_rect": B_eff_rect,
+            "delta_out": delta_out,
+            "gap_pd": gap_pd,
+            "delta_sink_ub": delta_sink_ub,
+            "normalized_residual_ratio": norm_res_ratio,
+            "eta_rect_th": eta_rect_th,
+            "strict_accepted": strict_acc,
+        })
+    return out

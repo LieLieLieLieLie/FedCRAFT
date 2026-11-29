@@ -11,7 +11,7 @@ FedCRAFT enables single-round, source-record-level $(\varepsilon, \delta)$-diffe
 
 1. **Stage 1 — Record-Local Exact GDP Release & Heteroscedastic Metric Debiasing** (`fedcraft/dp_release.py`): record-local unit-sphere normalization ($C=1$), exact Gaussian Differential Privacy (GDP) composition over private class counts and spherical sums, analytic heteroscedastic bias subtraction, and Weyl-truncated Euclidean Distance Matrix (EDM) cone projection.
 2. **Stage 2 — Target Manifold Diffusion & Coordinate-Free FGW Alignment** (`fedcraft/cf_fgw.py`): target-local cosine-$k$NN manifold diffusion, intrinsic spherical dispersion invariants, active geometric trilateration anchors, and multi-start noise-regularized entropic CF-FGW transport for both square ($C_t = K$) and semi-relaxed rectangular ($C_t \neq K$) regimes.
-3. **Stage 3 — Perturbation-Stability Analysis & Operational Selective Gate** (`fedcraft/cf_fgw.py`): closed-form quadratic-swap energy gap evaluation matching the full square CF-FGW objective, rectangular conditional Sinkhorn stability, and a fixed median-scaled empirical operational gate for selective abstention.
+3. **Stage 3 — Perturbation-Stability Analysis & Operational Selective Gate** (`fedcraft/cf_fgw.py`): closed-form quadratic-swap energy gap evaluation matching the full square CF-FGW objective, rectangular conditional Sinkhorn stability, a release-computable strict Theorem 3 certificate evaluator (`compute_strict_theorem3_certificate` including spectral-truncation propagation $\Delta_{\mathrm{spec}}^{\mathrm{pub}}$ and exact Fenchel primal–dual Sinkhorn gap), and a fixed median-scaled empirical operational gate (`compute_stability_certificate`) for selective abstention.
 4. **Stage 4 — Geometry-Distilled Target Representation Learner** (`fedcraft/target_learner.py`): GPU-accelerated residual LayerNorm encoder with reliability-weighted soft supervision and continuous debiased relational geometry distillation.
 
 ## Repository Structure
@@ -21,12 +21,13 @@ FedCRAFT enables single-round, source-record-level $(\varepsilon, \delta)$-diffe
 ├── fedcraft/
 │   ├── __init__.py
 │   ├── dp_release.py        # Stage 1: exact GDP release, debiasing, Weyl EDM cone
-│   ├── cf_fgw.py            # Stages 2-3: CF-FGW alignment (square/rect) & selective gate
+│   ├── cf_fgw.py            # Stages 2-3: CF-FGW alignment, strict Theorem 3 & operational gate
 │   ├── target_learner.py    # Stage 4: target clustering & geometry-distilled neural learner
 │   ├── baselines.py         # Nine single-round cross-space OT baselines
 │   ├── datasets.py          # Feature-disjoint benchmark loaders & synthetic stress test
 │   └── metrics.py           # Accuracy, Macro-F1, Macro-AUC, ECE, Brier, AURC, Sel-AUROC
-├── run_all_experiments.py   # End-to-end experimental suite
+├── run_all_experiments.py   # Core 10-seed, 5-split, ablation, and sweep suite
+├── run_extended_audits.py   # Extended audits: single-medoid, noisy expert, strict Theorem 3, matched-epoch control, timing, Fig. 3 showcase
 ├── generate_figures.py      # Publication figure generation
 ├── requirements.txt
 ├── LICENSE
@@ -66,10 +67,19 @@ Raw datasets and cached features are excluded from this repository. Place downlo
 ## Running Experiments
 
 ```bash
-# Run the full experimental suite (outputs saved under results/)
+# 1. Core experimental suite (main 10-seed, 5-split, ablations, sweeps, synthetic benchmark)
 python run_all_experiments.py
 
-# Generate all experimental figures from saved results
+# 2. Extended audits (single-medoid baselines, noisy expert, strict Theorem 3 & rectangular
+#    Fenchel primal-dual residual audit, matched-draw 55 vs. 60 epoch control, runtime, Fig. 3 data)
+python run_extended_audits.py --all
+
+# Individual extended audit subcommands are also supported, e.g.:
+python run_extended_audits.py --strict-and-rect --refresh-fig3 --matched-epoch-control
+python run_extended_audits.py --table4-single-medoid --table5-five-splits --table5-rect-medoid
+python run_extended_audits.py --table6-gate-bootstrap --table7-noisy-medoid --timing-benchmark
+
+# 3. Generate all publication figures from saved results
 python generate_figures.py
 ```
 
