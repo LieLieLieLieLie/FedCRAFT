@@ -704,10 +704,15 @@ def compute_strict_theorem3_certificate(
     else:
         B_inv = 0.0
 
-    diam = float(max(np.max(Gt), np.max(Gs), 1.0))
+    # Clean-covering observable diameter upper bound on E_joint:
+    # Since 0 <= G^{s*}_{jk} <= G^s_{jk} + B_D_spec <= diam_obs + B_D_spec = diam_pub,
+    # all entries of Gt, Gs, and clean G^{s*} lie in [0, diam_pub], ensuring
+    # |(Gt - Gs)^2 - (Gt - G^{s*})^2| <= 2 * diam_pub * B_D_spec strictly.
+    diam_obs = float(max(np.max(Gt), np.max(Gs), 1.0))
+    diam_pub = diam_obs + B_D_spec
     m_tri_max = float(fgw_result.get("m_tri_max", 0.0))
     I_tri = int(fgw_result.get("I_tri", 1 if (len(anchors) > 0 and m_tri_max > 1e-10) else 0))
-    B_tri = min(1.0, 2.0 * len(anchors) * diam * B_D_spec / m_tri_max) if (I_tri == 1 and m_tri_max > 1e-10) else 0.0
+    B_tri = min(1.0, 2.0 * len(anchors) * diam_pub * B_D_spec / m_tri_max) if (I_tri == 1 and m_tri_max > 1e-10) else 0.0
 
     out: Dict[str, object] = {
         "regime": "square" if Ct == K else "rectangular",
@@ -719,6 +724,8 @@ def compute_strict_theorem3_certificate(
         "B_D": B_D,
         "delta_spec_pub": delta_spec_pub,
         "B_D_spec": B_D_spec,
+        "diam_obs": diam_obs,
+        "diam_pub": diam_pub,
         "B_v": B_v,
         "B_inv": B_inv,
         "B_tri": B_tri,
@@ -731,18 +738,22 @@ def compute_strict_theorem3_certificate(
         swap_gaps = np.asarray(fgw_result["swap_gaps"], dtype=np.float64)
         two_eta_th = np.zeros(K, dtype=np.float64)
         strict_acc = np.zeros(K, dtype=bool)
-        per_mass_coef = 8.0 * (1.0 - omega) * diam * B_D_spec + 2.0 * omega * alpha_inv * B_inv + 2.0 * omega * beta_tri * B_tri
+        strict_scores = np.zeros(K, dtype=np.float64)
+        per_mass_coef = 8.0 * (1.0 - omega) * diam_pub * B_D_spec + 2.0 * omega * alpha_inv * B_inv + 2.0 * omega * beta_tri * B_tri
         for c in range(K):
             if c in anchors:
                 two_eta_th[c] = 0.0
                 strict_acc[c] = True
+                strict_scores[c] = float("inf")
                 continue
             unanc_others = [a_mass[c2] for c2 in range(K) if c2 != c and c2 not in anchors]
             max_other = max(unanc_others) if unanc_others else 0.0
             two_eta_th[c] = per_mass_coef * (a_mass[c] + max_other)
             strict_acc[c] = bool(non_floored and (swap_gaps[c] > two_eta_th[c]) and (two_eta_th[c] > 0.0))
+            strict_scores[c] = float(swap_gaps[c] / (two_eta_th[c] + 1e-12)) if np.isfinite(two_eta_th[c]) else 0.0
         out["swap_gaps"] = swap_gaps
         out["two_eta_E_th"] = two_eta_th
+        out["strict_scores"] = strict_scores
         out["strict_accepted"] = strict_acc
     else:
         vacuous = bool(eps_n_max_pub >= 1.0)
@@ -803,7 +814,7 @@ def compute_strict_theorem3_certificate(
             norm_res_ratio = 0.0
         else:
             delta_pi = float(np.log((1.0 + eps_n_max_pub) / (1.0 - eps_n_max_pub)))
-            B_eff_rect = 4.0 * (1.0 - alpha) * diam * B_D_spec + alpha * B_inv + beta_tri * B_tri + lam_m * delta_pi
+            B_eff_rect = 4.0 * (1.0 - alpha) * diam_pub * B_D_spec + alpha * B_inv + beta_tri * B_tri + lam_m * delta_pi
             row_sorted = np.sort(S, axis=1)[:, ::-1]
             row_margins = np.maximum(0.0, row_sorted[:, 0] - (row_sorted[:, 1] if K > 1 else 0.0))
             eta_rect_th = (B_eff_rect / tau + delta_out + delta_sink_ub) / np.maximum(a_mass, 1e-12)

@@ -200,12 +200,12 @@ def _mds_starts(
     return starts
 
 
-def _align_sfgw(Dt, Ds_raw, disp_t, dp_rel, a, b, anchors=None, seed: int = 42):
+def _align_sfgw(Dt, Ds_raw, disp_t, dp_rel, a, b, anchors=None, seed: int = 42, tau: float = 0.05, w_rel: float = 0.22):
     """Sliced Fused Gromov-Wasserstein (Piening & Beinert, AAAI 2026)."""
     M_feat = _raw_dispersion_cost(disp_t, dp_rel)
     M_a = _anchor_cost_matrix(len(a), len(b), anchors)
     M_rel = _anchor_relational_cost(Dt, Ds_raw, anchors)
-    M_anc = 0.22 * M_rel + 1.0 * M_a
+    M_anc = w_rel * M_rel + 1.0 * M_a
 
     kd = min(3, max(1, min(Dt.shape[0], Ds_raw.shape[0]) - 1))
     Et = _classical_mds(Dt, kd)
@@ -223,12 +223,13 @@ def _align_sfgw(Dt, Ds_raw, disp_t, dp_rel, a, b, anchors=None, seed: int = 42):
             M_slice += (((Et @ th)[:, None] - (Es_s @ th)[None, :]) ** 2) / len(thetas)
         if float(np.max(M_slice)) > 1e-10:
             M_slice = M_slice / float(np.max(M_slice))
-        T0 = _sinkhorn_semirelaxed(0.60 * M_slice + 0.08 * M_feat + M_anc, a, b, tau=0.05, lam_marg=0.0, max_iter=80)
-        T = _gw_refine(T0, Dt, Ds_raw, a, b, 0.08 * M_feat + M_anc, tau=0.05, lam_marg=0.0, n_iter=20, w_unary=0.60)
+        T0 = _sinkhorn_semirelaxed(0.60 * M_slice + 0.08 * M_feat + M_anc, a, b, tau=tau, lam_marg=0.0, max_iter=80)
+        T = _gw_refine(T0, Dt, Ds_raw, a, b, 0.08 * M_feat + M_anc, tau=tau, lam_marg=0.0, n_iter=20, w_unary=0.60)
         loss = _gw_loss_cont(T, Dt, Ds_raw, 0.08 * M_feat + M_anc, 0.35)
         if loss < best_loss:
             best_loss, best_T = loss, T
-    return _plan_to_soft_and_assign(best_T, anchors)
+    S, assign = _plan_to_soft_and_assign(best_T, anchors)
+    return S, assign, float(best_loss)
 
 
 def _align_pgw_metric(Dt, Ds_raw, a, b, anchors=None):
@@ -354,11 +355,11 @@ def _align_cycgw(Dt, Ds_raw, a, b, anchors=None):
     return _plan_to_soft_and_assign(best_T, anchors)
 
 
-def _align_dppl_ot(Dt, Ds_raw, a, b, anchors=None):
+def _align_dppl_ot(Dt, Ds_raw, a, b, anchors=None, tau: float = 0.05, w_rel: float = 0.22):
     """Differentially Private Prototype OT (Wahdany et al., AAAI 2025; Xu et al., ESWA 2025)."""
     M_a = _anchor_cost_matrix(len(a), len(b), anchors)
     M_rel = _anchor_relational_cost(Dt, Ds_raw, anchors)
-    M_anc = 0.22 * M_rel + 1.0 * M_a
+    M_anc = w_rel * M_rel + 1.0 * M_a
     kd = min(3, max(1, min(Dt.shape[0], Ds_raw.shape[0]) - 1))
     Et, Es = _classical_mds(Dt, kd), _classical_mds(Ds_raw, kd)
     best_T, best_loss = None, float("inf")
@@ -367,12 +368,13 @@ def _align_dppl_ot(Dt, Ds_raw, a, b, anchors=None):
         M_mds = cdist(Et, Es * sg[None, :], metric="sqeuclidean")
         if float(np.max(M_mds)) > 1e-10:
             M_mds = M_mds / float(np.max(M_mds))
-        T0 = _sinkhorn_semirelaxed(0.60 * M_mds + M_anc, a, b, tau=0.05, lam_marg=0.0, max_iter=80)
-        T = _gw_refine(T0, Dt, Ds_raw, a, b, M_anc, tau=0.05, lam_marg=0.0, n_iter=20, w_unary=0.60)
+        T0 = _sinkhorn_semirelaxed(0.60 * M_mds + M_anc, a, b, tau=tau, lam_marg=0.0, max_iter=80)
+        T = _gw_refine(T0, Dt, Ds_raw, a, b, M_anc, tau=tau, lam_marg=0.0, n_iter=20, w_unary=0.60)
         loss = _gw_loss_cont(T, Dt, Ds_raw, M_anc, 0.35)
         if loss < best_loss:
             best_loss, best_T = loss, T
-    return _plan_to_soft_and_assign(best_T, anchors)
+    S, assign = _plan_to_soft_and_assign(best_T, anchors)
+    return S, assign, float(best_loss)
 
 
 def _align_srgw(Dt, Ds_raw, a, b, anchors=None):
@@ -440,15 +442,18 @@ def run_baseline_method(
     anchors: Optional[List[Tuple[int, int]]] = None,
     seed: int = 42,
     epochs: int = 70,
+    tau: float = 0.05,
+    w_rel: float = 0.22,
 ) -> Dict[str, object]:
     """Run one of the 9 frontier baselines under identical single-round DP, cluster, and anchor contract."""
     Dt = normalize_distance_matrix(np.asarray(cluster_info["Dt"], dtype=np.float64))
     Ds_raw = _raw_source_distances(dp_rel)
     a = np.asarray(cluster_info["priors"], dtype=np.float64)
     b = np.asarray(dp_rel["priors_noisy"], dtype=np.float64)
+    gw_loss = None
 
     if method_name == "SFGW":
-        S, assign = _align_sfgw(Dt, Ds_raw, cluster_info["disp_t"], dp_rel, a, b, anchors, seed=seed)
+        S, assign, gw_loss = _align_sfgw(Dt, Ds_raw, cluster_info["disp_t"], dp_rel, a, b, anchors, seed=seed, tau=tau, w_rel=w_rel)
     elif method_name == "PGW-Metric":
         S, assign = _align_pgw_metric(Dt, Ds_raw, a, b, anchors)
     elif method_name == "LPGW-Emb":
@@ -458,7 +463,7 @@ def run_baseline_method(
     elif method_name == "CycGW":
         S, assign = _align_cycgw(Dt, Ds_raw, a, b, anchors)
     elif method_name == "DPPL-OT":
-        S, assign = _align_dppl_ot(Dt, Ds_raw, a, b, anchors)
+        S, assign, gw_loss = _align_dppl_ot(Dt, Ds_raw, a, b, anchors, tau=tau, w_rel=w_rel)
     elif method_name == "srGW":
         S, assign = _align_srgw(Dt, Ds_raw, a, b, anchors)
     elif method_name == "LR-GW":
@@ -495,6 +500,7 @@ def run_baseline_method(
     return {
         "S": S,
         "assignment": assign,
+        "gw_loss": gw_loss,
         "probs_test": clf_out["probs_test"],
         "z_test": clf_out["z_test"],
     }

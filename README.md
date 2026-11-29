@@ -77,7 +77,7 @@ python run_extended_audits.py --all
 # Individual extended audit subcommands are also supported, e.g.:
 python run_extended_audits.py --strict-and-rect --refresh-fig3 --matched-epoch-control
 python run_extended_audits.py --table4-single-medoid --table5-five-splits --table5-rect-medoid
-python run_extended_audits.py --table6-gate-bootstrap --table7-noisy-medoid --timing-benchmark
+python run_extended_audits.py --table6-gate-bootstrap --table7-noisy-medoid --baseline-sensitivity --timing-benchmark
 
 # 3. Generate all publication figures from saved results
 python generate_figures.py

@@ -108,11 +108,11 @@ def compute_selective_metrics(
     opt_aurc = float(err_rate + (1.0 - err_rate) * np.log(max(1.0 - err_rate, 1e-12))) if err_rate < 1.0 else 1.0
     e_aurc = max(0.0, aurc - opt_aurc)
 
-    # AUROC of score predicting correctness
+    # AUROC of score predicting correctness (undefined / None when only one class is present)
     if len(np.unique(correct)) > 1:
         sel_auroc = float(roc_auc_score(correct.astype(int), scores))
     else:
-        sel_auroc = 1.0 if np.all(correct) else 0.5
+        sel_auroc = None
 
     # Binary accept/abstain confusion metrics
     tp = int(np.sum(accepted & correct))

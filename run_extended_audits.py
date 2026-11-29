@@ -107,19 +107,25 @@ def clopper_pearson_ci(k: int, n: int, alpha: float = 0.05):
 
 
 def run_strict_and_rect_audit() -> dict:
-    """Verify Theorem 2->3 spectral propagation (Delta_spec_pub, B_D_spec), strict certificate, and rectangular residuals."""
-    print("\n=== STRICT THEOREM 3 & RECTANGULAR RESIDUAL AUDIT (WITH DELTA_SPEC_PUB) ===", flush=True)
+    """Verify Theorem 2->3 spectral propagation (Delta_spec_pub, B_D_spec), clean-covering diam_pub, strict certificate AURC, and rectangular residuals."""
+    print("\n=== STRICT THEOREM 3 & RECTANGULAR RESIDUAL AUDIT (WITH DELTA_SPEC_PUB & DIAM_PUB) ===", flush=True)
     sq_strict_acc = 0
     sq_unanc = 0
     sq_deltas = []
     sq_bd = []
     sq_bd_spec = []
+    sq_diam_pub = []
+    sq_scores_all = []
+    sq_corr_all = []
+    sq_acc_all = []
+    sq_ds_aurc = {}
 
     for dk in DS_KEYS:
         ds = load_benchmark(dk, 2026)
         K = ds["num_classes"]
         _, _, X_tr_u, _ = preprocess_target_local(ds["X_target_train"], ds["X_target_test"])
         y_tr = ds["y_target_train"]
+        ds_scores, ds_corr, ds_acc = [], [], []
         for sd in SEEDS_10:
             dp_rel = dp_source_release(ds["X_source"], ds["y_source"], num_classes=K, eps=2.0, delta=1e-5, release_dim=256, seed=sd)
             clu = cluster_target_unlabeled(X_tr_u, n_clusters=K, use_knn_diffusion=True, knn_k=12, knn_steps=1, seed=sd)
@@ -128,19 +134,30 @@ def run_strict_and_rect_audit() -> dict:
             anc = [(int(c), int(omap[c])) for c in sel]
             fgw = solve_cf_fgw_multistart(
                 clu["Dt"], dp_rel["D_deb"], clu["disp_t"], dp_rel["disp_deb"],
-                clu["priors"], dp_rel["priors_noisy"], alpha=0.10, tau=0.05, anchors=anc,
+                clu["priors"], dp_rel["priors_noisy"], alpha=0.10, tau=0.05,
+                noise_scale=float(np.median(dp_rel["sigma_per_class"])), anchors=anc,
             )
             strict = compute_strict_theorem3_certificate(fgw, dp_rel, beta=0.05)
             sq_deltas.append(strict["delta_spec_pub"])
             sq_bd.append(strict["B_D"])
             sq_bd_spec.append(strict["B_D_spec"])
+            sq_diam_pub.append(strict["diam_pub"])
             anc_set = set(int(c) for c in sel)
             for c in range(K):
                 if c in anc_set:
                     continue
                 sq_unanc += 1
-                if strict["strict_accepted"][c]:
+                is_acc = bool(strict["strict_accepted"][c])
+                is_cor = bool(int(fgw["assignment"][c]) == int(omap[c]))
+                sc = float(strict["strict_scores"][c])
+                if is_acc:
                     sq_strict_acc += 1
+                ds_scores.append(sc); ds_corr.append(is_cor); ds_acc.append(is_acc)
+                sq_scores_all.append(sc); sq_corr_all.append(is_cor); sq_acc_all.append(is_acc)
+        sm_ds = compute_selective_metrics(np.array(ds_scores), np.array(ds_corr), np.array(ds_acc))
+        sq_ds_aurc[dk] = round(float(sm_ds["aurc"]), 4)
+    sm_pool = compute_selective_metrics(np.array(sq_scores_all), np.array(sq_corr_all), np.array(sq_acc_all))
+    macro_strict_aurc = float(np.mean(list(sq_ds_aurc.values())))
 
     rect_d_out, rect_d_sink, rect_b_tau, rect_ratios, rect_deltas = [], [], [], [], []
     rect_strict_acc = 0
@@ -187,7 +204,11 @@ def run_strict_and_rect_audit() -> dict:
             "delta_spec_pub_max": float(np.max(sq_deltas)),
             "B_D_median": float(np.median(sq_bd)),
             "B_D_spec_median": float(np.median(sq_bd_spec)),
+            "diam_pub_median": float(np.median(sq_diam_pub)),
             "delta_spec_over_BD_max_pct": float(100.0 * np.max(np.array(sq_deltas) / np.array(sq_bd))),
+            "strict_score_aurc_per_dataset": sq_ds_aurc,
+            "strict_score_aurc_macro": round(macro_strict_aurc, 4),
+            "strict_score_aurc_pooled": round(float(sm_pool["aurc"]), 4),
         },
         "rectangular": {
             "runs": len(rect_d_out),
@@ -554,23 +575,35 @@ def run_table6_gate_bootstrap() -> dict:
 
 
 def run_table7_noisy_medoid() -> dict:
-    """Reproduce Table 7: multi-draw (3 draws x 10 seeds) 0/10/20% noisy single-medoid expert-review audit."""
-    print("\n=== TABLE 7: MULTI-DRAW NOISY SINGLE-MEDOID AUDIT (0%, 10%, 20% ERR) ===", flush=True)
+    """Reproduce Table 7: multi-draw (3 draws x 10 seeds) 0/10/20% noisy single-medoid expert-review audit.
+
+    Duplicate-medoid rule: when two actively queried cluster medoids share the same individual class label,
+    only the first cluster is locked as a bijective anchor constraint (`locked_anc_set`); the second cluster
+    remains unlocked in CF-FGW and participates normally in the selective gate, reusing its already-queried
+    expert label if abstained without double-counting an extra query.
+    """
+    print("\n=== TABLE 7: MULTI-DRAW NOISY SINGLE-MEDOID AUDIT (0%, 10%, 20% ERR, CONSISTENT LOCKED-ANCHOR MASK) ===", flush=True)
     out = {}
     for dk in DS_KEYS:
         ds = load_benchmark(dk, 2026)
         K = ds["num_classes"]
         X_tr_std, X_te_std, X_tr_u, _ = preprocess_target_local(ds["X_target_train"], ds["X_target_test"])
         y_tr, y_te = ds["y_target_train"], ds["y_target_test"]
+        n_tr = len(y_tr)
         out[dk] = {}
         for err_rate in [0.0, 0.10, 0.20]:
             draws = [0] if err_rate == 0.0 else [0, 1, 2]
             auto_all, fb_all = [], []
+            anc_match, anc_tot = 0, 0
+            abst_match, abst_tot = 0, 0
+            dup_runs = 0
+            total_queries = 0
             for dr in draws:
                 for sd in SEEDS_10:
                     rng_e = np.random.default_rng(sd * 100 + dr * 17 + int(round(err_rate * 1000)))
                     dp_rel = dp_source_release(ds["X_source"], ds["y_source"], num_classes=K, eps=2.0, delta=1e-5, release_dim=256, seed=sd)
                     clu = cluster_target_unlabeled(X_tr_u, n_clusters=K, use_knn_diffusion=True, knn_k=12, knn_steps=1, seed=sd)
+                    omap, _ = get_cluster_oracle_map(clu["labels"], y_tr, K, K)
                     med_idx = find_cluster_medoids(X_tr_u, clu)
                     med_lbl = y_tr[med_idx].copy()
                     for c in range(K):
@@ -578,8 +611,15 @@ def run_table7_noisy_medoid() -> dict:
                             choices = [k for k in range(K) if k != int(med_lbl[c])]
                             med_lbl[c] = int(rng_e.choice(choices))
                     sel = select_active_anchors_unlabeled(clu["Dt"], clu["counts"], 2)
-                    anc_set = set(int(c) for c in sel)
+                    queried_init = set(int(c) for c in sel)
                     anc = make_medoid_anchors(sel, med_lbl)
+                    locked_anc_set = set(int(c) for c, _ in anc)
+                    if len(locked_anc_set) < len(queried_init):
+                        dup_runs += 1
+                    for c in sel:
+                        anc_tot += 1
+                        if int(med_lbl[c]) == int(omap[c]):
+                            anc_match += 1
                     fgw = solve_cf_fgw_multistart(
                         clu["Dt"], dp_rel["D_deb"], clu["disp_t"], dp_rel["disp_deb"],
                         clu["priors"], dp_rel["priors_noisy"], alpha=0.10, tau=0.05,
@@ -590,18 +630,91 @@ def run_table7_noisy_medoid() -> dict:
                     auto_all.append(evaluate_predictions(y_te, tr_a["probs_test"], K)["accuracy"] * 100.0)
                     asgn_fb = fgw["assignment"].copy()
                     cw_fb = cert["cluster_weights"].copy()
+                    queried_all = set(queried_init)
                     for c in range(K):
-                        if c not in anc_set and not bool(cert["cluster_accepted"][c]):
+                        if c not in locked_anc_set and not bool(cert["cluster_accepted"][c]):
                             asgn_fb[c] = int(med_lbl[c]); cw_fb[c] = 1.0
+                            queried_all.add(int(c))
+                            abst_tot += 1
+                            if int(med_lbl[c]) == int(omap[c]):
+                                abst_match += 1
+                    total_queries += len(queried_all)
                     fgw_fb = dict(fgw); fgw_fb["assignment"] = asgn_fb
                     cert_fb = dict(cert); cert_fb["cluster_weights"] = cw_fb
                     tr_f = train_fedcraft_target_gpu(X_tr_std, X_te_std, clu, fgw_fb, cert_fb, dp_rel, num_classes=K, seed=sd, epochs=60)
                     fb_all.append(evaluate_predictions(y_te, tr_f["probs_test"], K)["accuracy"] * 100.0)
+            n_runs = len(draws) * len(SEEDS_10)
             out[dk][f"err_{int(err_rate*100)}"] = {
                 "auto_mean": round(float(np.mean(auto_all)), 2), "auto_std": round(float(np.std(auto_all)), 2),
                 "fb_mean": round(float(np.mean(fb_all)), 2), "fb_std": round(float(np.std(fb_all)), 2),
+                "anc_match": f"{anc_match}/{anc_tot}",
+                "abst_match": f"{abst_match}/{abst_tot}",
+                "dup_anchor_runs": dup_runs,
+                "label_rate_pct": round(100.0 * (total_queries / n_runs) / n_tr, 2),
+                "auto_runs": [round(x, 4) for x in auto_all],
+                "fb_runs": [round(x, 4) for x in fb_all],
             }
-        print(f"  {dk:8s}: {out[dk]}", flush=True)
+        print(f"  {dk:8s}: err0={out[dk]['err_0']['auto_mean']}->{out[dk]['err_0']['fb_mean']} (dup={out[dk]['err_0']['dup_anchor_runs']}), err10={out[dk]['err_10']['auto_mean']}->{out[dk]['err_10']['fb_mean']} (dup={out[dk]['err_10']['dup_anchor_runs']}), err20={out[dk]['err_20']['auto_mean']}->{out[dk]['err_20']['fb_mean']} (dup={out[dk]['err_20']['dup_anchor_runs']})", flush=True)
+    # Compute 4-dataset macro summaries across paired runs
+    macro = {}
+    for key in ["err_0", "err_10", "err_20"]:
+        a_mat = np.mean([out[dk][key]["auto_runs"] for dk in DS_KEYS], axis=0)
+        f_mat = np.mean([out[dk][key]["fb_runs"] for dk in DS_KEYS], axis=0)
+        macro[key] = {
+            "auto_mean": round(float(np.mean(a_mat)), 2),
+            "auto_std": round(float(np.std(a_mat, ddof=1)), 2),
+            "fb_mean": round(float(np.mean(f_mat)), 2),
+            "fb_std": round(float(np.std(f_mat, ddof=1)), 2),
+            "gain_mean": round(float(np.mean(f_mat - a_mat)), 2),
+            "gain_std": round(float(np.std(f_mat - a_mat, ddof=1)), 2),
+        }
+    out["macro"] = macro
+    print("  MACRO:", macro, flush=True)
+    return out
+
+
+def run_baseline_sensitivity() -> dict:
+    """Zero-test-leakage baseline sensitivity sweep over tau in {0.02, 0.05, 0.10}, w_rel in {0.10, 0.22, 0.50},
+    and unsupervised GW-objective selection on unlabeled D_t^tr for SFGW and DPPL-OT (10 seeds)."""
+    print("\n=== BASELINE SENSITIVITY & UNSUPERVISED GW SELECTION (SFGW & DPPL-OT, 10 SEEDS) ===", flush=True)
+    grid = [(tau, wr) for tau in (0.02, 0.05, 0.10) for wr in (0.10, 0.22, 0.50)]
+    out = {}
+    for bname in ("SFGW", "DPPL-OT"):
+        grid_acc = {f"tau={t}_wrel={w}": [] for t, w in grid}
+        grid_ece = {f"tau={t}_wrel={w}": [] for t, w in grid}
+        unsup_acc, unsup_ece = [], []
+        for dk in DS_KEYS:
+            ds = load_benchmark(dk, 2026)
+            K = ds["num_classes"]
+            X_tr_std, X_te_std, X_tr_u, _ = preprocess_target_local(ds["X_target_train"], ds["X_target_test"])
+            y_tr, y_te = ds["y_target_train"], ds["y_target_test"]
+            for sd in SEEDS_10:
+                dp_rel = dp_source_release(ds["X_source"], ds["y_source"], num_classes=K, eps=2.0, delta=1e-5, release_dim=256, seed=sd)
+                clu = cluster_target_unlabeled(X_tr_u, n_clusters=K, use_knn_diffusion=True, knn_k=12, knn_steps=1, seed=sd)
+                omap, _ = get_cluster_oracle_map(clu["labels"], y_tr, K, K)
+                sel = select_active_anchors_unlabeled(clu["Dt"], clu["counts"], 2)
+                anc = [(int(c), int(omap[c])) for c in sel]
+                best_loss, best_m = float("inf"), None
+                for t, w in grid:
+                    res = run_baseline_method(bname, X_tr_std, X_te_std, clu, dp_rel, num_classes=K, anchors=anc, seed=sd, epochs=60, tau=t, w_rel=w)
+                    met = evaluate_predictions(y_te, res["probs_test"], K)
+                    grid_acc[f"tau={t}_wrel={w}"].append(met["accuracy"] * 100.0)
+                    grid_ece[f"tau={t}_wrel={w}"].append(met["ece"])
+                    if res["gw_loss"] is not None and res["gw_loss"] < best_loss:
+                        best_loss, best_m = res["gw_loss"], met
+                unsup_acc.append(best_m["accuracy"] * 100.0)
+                unsup_ece.append(best_m["ece"])
+        g_sum = {k: {"acc": round(float(np.mean(v)), 2), "ece": round(float(np.mean(grid_ece[k])), 3)} for k, v in grid_acc.items()}
+        accs = [v["acc"] for v in g_sum.values()]
+        eces = [v["ece"] for v in g_sum.values()]
+        out[bname] = {
+            "grid": g_sum,
+            "acc_range": [min(accs), max(accs)],
+            "ece_range": [min(eces), max(eces)],
+            "unsupervised_gw_selected_acc": round(float(np.mean(unsup_acc)), 2),
+            "unsupervised_gw_selected_ece": round(float(np.mean(unsup_ece)), 3),
+        }
+        print(f"  {bname}: acc_range={out[bname]['acc_range']}, ece_range={out[bname]['ece_range']}, unsup_gw={out[bname]['unsupervised_gw_selected_acc']}% ({out[bname]['unsupervised_gw_selected_ece']})", flush=True)
     return out
 
 
@@ -615,6 +728,7 @@ def main():
     parser.add_argument("--table5-rect-medoid", action="store_true")
     parser.add_argument("--table6-gate-bootstrap", action="store_true")
     parser.add_argument("--table7-noisy-medoid", action="store_true")
+    parser.add_argument("--baseline-sensitivity", action="store_true")
     parser.add_argument("--timing-benchmark", action="store_true")
     parser.add_argument("--all", action="store_true")
     args = parser.parse_args()
@@ -638,6 +752,8 @@ def main():
         results["table6_gate_bootstrap"] = run_table6_gate_bootstrap()
     if args.all or args.table7_noisy_medoid:
         results["table7_noisy_medoid"] = run_table7_noisy_medoid()
+    if args.all or args.baseline_sensitivity:
+        results["baseline_sensitivity"] = run_baseline_sensitivity()
     if args.all or args.timing_benchmark:
         results["timing_benchmark"] = run_timing_benchmark()
 
