@@ -1,0 +1,29 @@
+Academic Research and Peer-Review License (Manuscript Under Review)
+
+Copyright (c) 2026 The Authors. All rights reserved.
+
+This repository accompanies the manuscript:
+"Debiased Coordinate-Free Fused Optimal Transport for Source-Record-Private
+Feature-Disjoint Federated Transfer" (currently under peer review at
+Expert Systems with Applications, Elsevier).
+
+PERMITTED USE DURING PEER REVIEW:
+Permission is hereby granted, free of charge, to editors, peer reviewers, and
+academic researchers to view, clone, and execute this software solely for
+non-commercial academic evaluation, verification, and reproducibility of the
+accompanying manuscript.
+
+RESTRICTIONS DURING PEER REVIEW:
+Redistribution, modification for derivative works, commercial use, or public
+re-hosting of this codebase (in whole or in part) is NOT permitted prior to
+formal publication of the accompanying manuscript without prior written
+permission from the authors.
+
+POST-PUBLICATION OPEN-SOURCE RELEASE:
+Upon formal acceptance and publication of the manuscript, this repository will
+be re-licensed under the standard MIT License.
+
+DISCLAIMER:
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.

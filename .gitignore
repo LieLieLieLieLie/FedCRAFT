@@ -1,0 +1,16 @@
+# Datasets and experimental outputs (excluded from repository)
+data/
+results/
+
+# Python caches
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+
+# OS / IDE files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
